@@ -1,7 +1,9 @@
 from dao.service import IFinOpsService
 from exception.errors import (DuplicateRecordError, InvalidInputError,
                               NotFoundError)
+import calendar
 
+THRESHOLDS = (80, 100)   # alert percentages
 
 def required(text):
     if not text or not text.strip():
@@ -127,11 +129,47 @@ class FinOpsService(IFinOpsService):
         return new_id
 
     # ---------- coming in the next steps ----------
-    def set_budget(self, *args):
-        raise NotImplementedError("Not built yet")
+    def set_budget(self, budget):
+        if budget.amount <= 0:
+            raise InvalidInputError("Budget must be more than zero.")
+        self._must_exist("Team", "TeamID", budget.team_id)
+        month = budget.month.replace(day=1)
+        if self._rows("SELECT 1 FROM Budget WHERE TeamID = ? AND BudgetMonth = ?",
+                      budget.team_id, month):
+            raise DuplicateRecordError("This team already has a budget for that month.")
+        new_id = self._save(
+            "INSERT INTO Budget (TeamID, BudgetMonth, Amount) VALUES (?, ?, ?)",
+            (budget.team_id, month, budget.amount))
+        self.log.write("SET_BUDGET", new_id)
+        return new_id
 
-    def check_budget(self, *args):
-        raise NotImplementedError("Not built yet")
+    def check_budget(self, team_id, as_of):
+        found = self._rows(
+            "SELECT b.BudgetID, b.Amount, t.TeamName FROM Budget b "
+            "JOIN Team t ON t.TeamID = b.TeamID "
+            "WHERE b.TeamID = ? AND b.BudgetMonth = ?",
+            team_id, as_of.replace(day=1))
+        if not found:
+            raise NotFoundError("No budget for this team in this month.")
+        budget_id, amount, name = found[0]
+        spent = self.team_costs(as_of).get(name, 0.0)
+        percent = spent * 100 / float(amount)
+        days = calendar.monthrange(as_of.year, as_of.month)[1]
+        forecast = spent / as_of.day * days
+
+        new_alerts = []
+        for limit in THRESHOLDS:
+            already = self._rows(
+                "SELECT 1 FROM Alert WHERE BudgetID = ? AND ThresholdPercent = ?",
+                budget_id, limit)
+            if percent >= limit and not already:          # BR3
+                self._save(
+                    "INSERT INTO Alert (BudgetID, ThresholdPercent) VALUES (?, ?)",
+                    (budget_id, limit))
+                self.log.write("RAISE_ALERT", budget_id)
+                new_alerts.append(limit)
+        return {"team": name, "spent": spent, "percent": round(percent, 2),
+                "forecast": round(forecast, 2), "new_alerts": new_alerts}
 
     def create_recommendations(self, *args):
         raise NotImplementedError("Not built yet")
