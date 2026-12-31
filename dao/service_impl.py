@@ -139,8 +139,19 @@ class FinOpsService(IFinOpsService):
     def change_status(self, *args):
         raise NotImplementedError("Not built yet")
 
-    def team_costs(self, *args):
-        raise NotImplementedError("Not built yet")
+    def team_costs(self, as_of):
+        """FR3: month-to-date cost per team. BR2: no team tag means Unallocated."""
+        rows = self._rows(
+            "SELECT COALESCE(t.TeamName, 'Unallocated'), SUM(c.Amount) "
+            "FROM CostRecord c "
+            "LEFT JOIN (SELECT rt.ResourceID, g.TeamID FROM ResourceTag rt "
+            "JOIN Tag g ON g.TagID = rt.TagID WHERE g.TeamID IS NOT NULL) x "
+            "ON x.ResourceID = c.ResourceID "
+            "LEFT JOIN Team t ON t.TeamID = x.TeamID "
+            "WHERE c.CostDate BETWEEN ? AND ? "
+            "GROUP BY COALESCE(t.TeamName, 'Unallocated')",
+            as_of.replace(day=1), as_of)
+        return {name: float(total) for name, total in rows}
 
     def top_resources(self, *args):
         raise NotImplementedError("Not built yet")
