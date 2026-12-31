@@ -1,0 +1,125 @@
+from dao.service import IFinOpsService
+from exception.errors import (DuplicateRecordError, InvalidInputError,
+                              NotFoundError)
+
+def required(text):
+    if not text or not text.strip():
+        raise InvalidInputError("This value cannot be empty.")
+    return text.strip()
+
+
+class FinOpsService(IFinOpsService):
+    def __init__(self, connection, log):
+        self.db = connection
+        self.log = log
+
+    # ---------- small helpers ----------
+    def _rows(self, sql, *values):
+        cursor = self.db.cursor()
+        cursor.execute(sql, values)
+        return cursor.fetchall()
+
+    def _insert(self, cursor, sql, values):
+        cursor.execute(sql, values)
+        if getattr(cursor, "lastrowid", None):      # SQLite (tests)
+            return cursor.lastrowid
+        cursor.execute("SELECT @@IDENTITY")         # SQL Server
+        return int(cursor.fetchone()[0])
+
+    def _save(self, sql, values):
+        """Run one INSERT in its own transaction and return the new ID."""
+        try:
+            new_id = self._insert(self.db.cursor(), sql, values)
+            self.db.commit()
+            return new_id
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def _must_exist(self, table, column, value):
+        if not self._rows(f"SELECT 1 FROM {table} WHERE {column} = ?", value):
+            raise NotFoundError(f"{table} with ID {value} was not found.")
+
+    def _must_be_new(self, table, column, value):
+        if self._rows(f"SELECT 1 FROM {table} WHERE {column} = ?", value):
+            raise DuplicateRecordError(f"{value} already exists.")
+
+    # ---------- FR1: register and tag ----------
+    def add_account(self, account):
+        name, provider = required(account.account_name), required(account.provider)
+        self._must_be_new("CloudAccount", "AccountName", name)
+        new_id = self._save("INSERT INTO CloudAccount (AccountName, Provider) VALUES (?, ?)",
+                            (name, provider))
+        self.log.write("ADD_ACCOUNT", new_id)
+        return new_id
+
+    def add_team(self, team):
+        name, owner = required(team.team_name), required(team.owner_name)
+        self._must_be_new("Team", "TeamName", name)
+        new_id = self._save("INSERT INTO Team (TeamName, OwnerName) VALUES (?, ?)", (name, owner))
+        self.log.write("ADD_TEAM", new_id)
+        return new_id
+
+    def add_resource(self, resource):
+        name, kind = required(resource.resource_name), required(resource.resource_type)
+        self._must_exist("CloudAccount", "AccountID", resource.account_id)
+        new_id = self._save("INSERT INTO Resource (AccountID, ResourceName, ResourceType) "
+                            "VALUES (?, ?, ?)", (resource.account_id, name, kind))
+        self.log.write("ADD_RESOURCE", new_id)
+        return new_id
+
+    def tag_resource(self, resource_id, key, value):
+        key, value = required(key).lower(), required(value)
+        self._must_exist("Resource", "ResourceID", resource_id)
+        team_id = None
+        if key == "team":
+            found = self._rows("SELECT TeamID FROM Team WHERE TeamName = ?", value)
+            if not found:
+                raise NotFoundError(f"Team {value} was not found.")
+            team_id = found[0][0]
+            if self._rows("SELECT 1 FROM ResourceTag rt JOIN Tag t ON t.TagID = rt.TagID "
+                          "WHERE rt.ResourceID = ? AND t.TagKey = 'team'", resource_id):
+                raise DuplicateRecordError("This resource already has a team tag.")
+        tag = self._rows("SELECT TagID FROM Tag WHERE TagKey = ? AND TagValue = ?", key, value)
+        if tag and self._rows("SELECT 1 FROM ResourceTag WHERE ResourceID = ? AND TagID = ?",
+                              resource_id, tag[0][0]):
+            raise DuplicateRecordError("This resource already has that tag.")
+
+        # Transaction: the new tag and its link are saved together or not at all
+        try:
+            cursor = self.db.cursor()
+            tag_id = tag[0][0] if tag else self._insert(
+                cursor, "INSERT INTO Tag (TagKey, TagValue, TeamID) VALUES (?, ?, ?)",
+                (key, value, team_id))
+            cursor.execute("INSERT INTO ResourceTag (ResourceID, TagID) VALUES (?, ?)",
+                           (resource_id, tag_id))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        self.log.write("TAG_RESOURCE", resource_id)
+
+    # ---------- coming in the next steps ----------
+    def add_cost(self, *args):
+        raise NotImplementedError("Not built yet")
+
+    def set_budget(self, *args):
+        raise NotImplementedError("Not built yet")
+
+    def check_budget(self, *args):
+        raise NotImplementedError("Not built yet")
+
+    def create_recommendations(self, *args):
+        raise NotImplementedError("Not built yet")
+
+    def change_status(self, *args):
+        raise NotImplementedError("Not built yet")
+
+    def team_costs(self, *args):
+        raise NotImplementedError("Not built yet")
+
+    def top_resources(self, *args):
+        raise NotImplementedError("Not built yet")
+
+    def savings_report(self, *args):
+        raise NotImplementedError("Not built yet")
