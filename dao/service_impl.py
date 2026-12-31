@@ -1,9 +1,15 @@
 from dao.service import IFinOpsService
+from datetime import date
+
 from exception.errors import (DuplicateRecordError, InvalidInputError,
-                              NotFoundError)
+                              InvalidStatusError, NotFoundError)
 import calendar
 
 THRESHOLDS = (80, 100)   # alert percentages
+
+LOW_UTILISATION = 20   # below this %, a machine is idle
+NEXT_STATUS = {"Open": ("Accepted", "Rejected"),
+               "Accepted": ("Applied", "Rejected")}
 
 def required(text):
     if not text or not text.strip():
@@ -171,11 +177,46 @@ class FinOpsService(IFinOpsService):
         return {"team": name, "spent": spent, "percent": round(percent, 2),
                 "forecast": round(forecast, 2), "new_alerts": new_alerts}
 
-    def create_recommendations(self, *args):
-        raise NotImplementedError("Not built yet")
+    def create_recommendations(self, as_of):
+        idle = self._rows(
+            "SELECT ResourceID, SUM(Amount) FROM CostRecord "
+            "WHERE CostDate BETWEEN ? AND ? "
+            "GROUP BY ResourceID HAVING AVG(AvgUtilisation) < ?",
+            as_of.replace(day=1), as_of, LOW_UTILISATION)
+        created = []
+        for resource_id, total in idle:
+            if self._rows("SELECT 1 FROM Recommendation WHERE ResourceID = ? "
+                          "AND Status IN ('Open', 'Accepted')", resource_id):
+                continue
+            new_id = self._save(
+                "INSERT INTO Recommendation (ResourceID, Description, "
+                "EstimatedSaving, Status, CreatedDate) VALUES (?, ?, ?, 'Open', ?)",
+                (resource_id, "Low utilisation: resize or stop",
+                 round(float(total) / 2, 2), date.today()))
+            self.log.write("ADD_RECOMMENDATION", new_id)
+            created.append(new_id)
+        return created
 
-    def change_status(self, *args):
-        raise NotImplementedError("Not built yet")
+    def change_status(self, recommendation_id, new_status):
+        found = self._rows(
+            "SELECT Status, EstimatedSaving FROM Recommendation "
+            "WHERE RecommendationID = ?", recommendation_id)
+        if not found:
+            raise NotFoundError("Recommendation not found.")
+        current, saving = found[0]
+        if new_status not in NEXT_STATUS.get(current, ()):          # BR4
+            raise InvalidStatusError(f"Cannot change {current} to {new_status}.")
+        realised = saving if new_status == "Applied" else None
+        try:
+            self.db.cursor().execute(
+                "UPDATE Recommendation SET Status = ?, RealisedSaving = ? "
+                "WHERE RecommendationID = ?",
+                (new_status, realised, recommendation_id))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        self.log.write("CHANGE_STATUS", recommendation_id)
 
     def team_costs(self, as_of):
         """FR3: month-to-date cost per team. BR2: no team tag means Unallocated."""
@@ -191,8 +232,18 @@ class FinOpsService(IFinOpsService):
             as_of.replace(day=1), as_of)
         return {name: float(total) for name, total in rows}
 
-    def top_resources(self, *args):
-        raise NotImplementedError("Not built yet")
+    def top_resources(self, as_of):
+        rows = self._rows(
+            "SELECT r.ResourceName, SUM(c.Amount) AS Total FROM CostRecord c "
+            "JOIN Resource r ON r.ResourceID = c.ResourceID "
+            "WHERE c.CostDate BETWEEN ? AND ? "
+            "GROUP BY r.ResourceID, r.ResourceName ORDER BY Total DESC",
+            as_of.replace(day=1), as_of)
+        return [(name, float(total)) for name, total in rows[:10]]
 
-    def savings_report(self, *args):
-        raise NotImplementedError("Not built yet")
+    def savings_report(self):
+        row = self._rows(
+            "SELECT COALESCE(SUM(EstimatedSaving), 0), "
+            "COALESCE(SUM(RealisedSaving), 0) "
+            "FROM Recommendation WHERE Status <> 'Rejected'")[0]
+        return float(row[0]), float(row[1])
