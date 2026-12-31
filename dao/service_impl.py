@@ -2,6 +2,7 @@ from dao.service import IFinOpsService
 from exception.errors import (DuplicateRecordError, InvalidInputError,
                               NotFoundError)
 
+
 def required(text):
     if not text or not text.strip():
         raise InvalidInputError("This value cannot be empty.")
@@ -48,23 +49,26 @@ class FinOpsService(IFinOpsService):
     def add_account(self, account):
         name, provider = required(account.account_name), required(account.provider)
         self._must_be_new("CloudAccount", "AccountName", name)
-        new_id = self._save("INSERT INTO CloudAccount (AccountName, Provider) VALUES (?, ?)",
-                            (name, provider))
+        new_id = self._save(
+            "INSERT INTO CloudAccount (AccountName, Provider) VALUES (?, ?)",
+            (name, provider))
         self.log.write("ADD_ACCOUNT", new_id)
         return new_id
 
     def add_team(self, team):
         name, owner = required(team.team_name), required(team.owner_name)
         self._must_be_new("Team", "TeamName", name)
-        new_id = self._save("INSERT INTO Team (TeamName, OwnerName) VALUES (?, ?)", (name, owner))
+        new_id = self._save(
+            "INSERT INTO Team (TeamName, OwnerName) VALUES (?, ?)", (name, owner))
         self.log.write("ADD_TEAM", new_id)
         return new_id
 
     def add_resource(self, resource):
         name, kind = required(resource.resource_name), required(resource.resource_type)
         self._must_exist("CloudAccount", "AccountID", resource.account_id)
-        new_id = self._save("INSERT INTO Resource (AccountID, ResourceName, ResourceType) "
-                            "VALUES (?, ?, ?)", (resource.account_id, name, kind))
+        new_id = self._save(
+            "INSERT INTO Resource (AccountID, ResourceName, ResourceType) "
+            "VALUES (?, ?, ?)", (resource.account_id, name, kind))
         self.log.write("ADD_RESOURCE", new_id)
         return new_id
 
@@ -77,12 +81,15 @@ class FinOpsService(IFinOpsService):
             if not found:
                 raise NotFoundError(f"Team {value} was not found.")
             team_id = found[0][0]
-            if self._rows("SELECT 1 FROM ResourceTag rt JOIN Tag t ON t.TagID = rt.TagID "
-                          "WHERE rt.ResourceID = ? AND t.TagKey = 'team'", resource_id):
+            if self._rows(
+                    "SELECT 1 FROM ResourceTag rt JOIN Tag t ON t.TagID = rt.TagID "
+                    "WHERE rt.ResourceID = ? AND t.TagKey = 'team'", resource_id):
                 raise DuplicateRecordError("This resource already has a team tag.")
-        tag = self._rows("SELECT TagID FROM Tag WHERE TagKey = ? AND TagValue = ?", key, value)
-        if tag and self._rows("SELECT 1 FROM ResourceTag WHERE ResourceID = ? AND TagID = ?",
-                              resource_id, tag[0][0]):
+        tag = self._rows(
+            "SELECT TagID FROM Tag WHERE TagKey = ? AND TagValue = ?", key, value)
+        if tag and self._rows(
+                "SELECT 1 FROM ResourceTag WHERE ResourceID = ? AND TagID = ?",
+                resource_id, tag[0][0]):
             raise DuplicateRecordError("This resource already has that tag.")
 
         # Transaction: the new tag and its link are saved together or not at all
@@ -91,18 +98,35 @@ class FinOpsService(IFinOpsService):
             tag_id = tag[0][0] if tag else self._insert(
                 cursor, "INSERT INTO Tag (TagKey, TagValue, TeamID) VALUES (?, ?, ?)",
                 (key, value, team_id))
-            cursor.execute("INSERT INTO ResourceTag (ResourceID, TagID) VALUES (?, ?)",
-                           (resource_id, tag_id))
+            cursor.execute(
+                "INSERT INTO ResourceTag (ResourceID, TagID) VALUES (?, ?)",
+                (resource_id, tag_id))
             self.db.commit()
         except Exception:
             self.db.rollback()
             raise
         self.log.write("TAG_RESOURCE", resource_id)
 
-    # ---------- coming in the next steps ----------
-    def add_cost(self, *args):
-        raise NotImplementedError("Not built yet")
+    # ---------- FR2: daily cost ----------
+    def add_cost(self, record):
+        if record.amount < 0:
+            raise InvalidInputError("Cost cannot be negative.")
+        if not 0 <= record.utilisation <= 100:
+            raise InvalidInputError("Utilisation must be from 0 to 100.")
+        self._must_exist("Resource", "ResourceID", record.resource_id)
+        if self._rows(
+                "SELECT 1 FROM CostRecord WHERE ResourceID = ? AND CostDate = ?",
+                record.resource_id, record.cost_date):
+            raise DuplicateRecordError(
+                "Cost for this resource and day already exists.")  # BR1
+        new_id = self._save(
+            "INSERT INTO CostRecord (ResourceID, CostDate, Amount, AvgUtilisation) "
+            "VALUES (?, ?, ?, ?)",
+            (record.resource_id, record.cost_date, record.amount, record.utilisation))
+        self.log.write("ADD_COST", new_id)
+        return new_id
 
+    # ---------- coming in the next steps ----------
     def set_budget(self, *args):
         raise NotImplementedError("Not built yet")
 
