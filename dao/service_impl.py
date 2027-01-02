@@ -197,6 +197,11 @@ class FinOpsService(IFinOpsService):
             created.append(new_id)
         return created
 
+    def recommendations(self):
+        return self._rows(
+            "SELECT RecommendationID, ResourceID, EstimatedSaving, Status "
+            "FROM Recommendation ORDER BY RecommendationID")
+
     def change_status(self, recommendation_id, new_status):
         found = self._rows(
             "SELECT Status, EstimatedSaving FROM Recommendation "
